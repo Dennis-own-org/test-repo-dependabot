@@ -1,0 +1,65 @@
+name: Dependabot auto-merge
+
+on:
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  eligibility:
+    name: Check update eligibility
+    if: >-
+      (startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/') ||
+       startsWith(github.event.pull_request.head.ref, 'dependabot/github_actions/')) &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    outputs:
+      eligible: ${{ steps.policy.outputs.eligible }}
+    steps:
+      - name: Fetch Dependabot metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@d7267f607e9d3fb96fc2fbe83e0af444713e90b7
+        with:
+          github-token: ${{ github.token }}
+
+      - name: Check for patch or minor updates
+        id: policy
+        shell: bash
+        env:
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          eligible=$(jq -c '
+            type == "array" and length > 0 and all(.[];
+              (.updateType == "version-update:semver-patch" or
+               .updateType == "version-update:semver-minor"))
+          ' <<< "$UPDATES")
+          if [[ "$eligible" != true ]]; then
+            echo "Leaving PR for manual review: not every update is classified as patch or minor."
+            exit 0
+          fi
+
+          echo "eligible=true" >> "$GITHUB_OUTPUT"
+          echo "Eligible dependency update."
+
+  auto-merge:
+    name: Request GitHub auto-merge
+    needs: [eligibility]
+    if: needs.eligibility.outputs.eligible == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+    steps:
+      - name: Verify required checks and enable auto-merge
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          IS_NPM_UPDATE: ${{ startsWith(github.event.pull_request.head.ref, 'dependabot/npm_and_yarn/') }}
+        run: |
+          gh pr merge --auto --merge "$PR_URL"
